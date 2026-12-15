@@ -1,0 +1,48 @@
+# Publica tdt.json firmado (ECDSA P-256/SHA-256, archivo tdt.json.sig en Base64) en GitHub Pages.
+# La clave privada solo existe como secreto TDT_SIGNING_KEY; la APK lleva la clave pública.
+name: firma
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validar manifiesto
+        run: |
+          jq -e '.version == 1 and (.revision | type == "number")' tdt.json
+          # Solo se aprueban canales con autorización verificable: referencia HTTPS y cita literal.
+          jq -e '[.channels[] | select(.status == "aprobado") | select((.rightsReference | startswith("https://") | not) or (.rightsQuote | length) == 0 or (.stream | startswith("https://") | not))] | length == 0' tdt.json
+          # Nunca listas privadas ni credenciales.
+          ! grep -qiE 'http://|username=|password=|get\.php' tdt.json
+      - name: Firmar
+        env:
+          TDT_SIGNING_KEY: ${{ secrets.TDT_SIGNING_KEY }}
+        run: |
+          mkdir salida && cp tdt.json salida/
+          umask 077 && printf '%s\n' "$TDT_SIGNING_KEY" > "$RUNNER_TEMP/k.pem"
+          openssl dgst -sha256 -sign "$RUNNER_TEMP/k.pem" salida/tdt.json | base64 -w0 > salida/tdt.json.sig
+          rm -f "$RUNNER_TEMP/k.pem"
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: salida
+      - id: despliegue
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      # Un fallo transitorio al desplegar se reintenta una vez.
+      - if: steps.despliegue.outcome == 'failure'
+        run: sleep 30
+      - if: steps.despliegue.outcome == 'failure'
+        uses: actions/deploy-pages@v4
